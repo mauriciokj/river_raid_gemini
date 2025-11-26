@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <title>River Raid 3D - Full Experience</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Courier New', Courier, monospace; }
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: white;
+            font-size: 20px;
+            z-index: 10;
+            text-shadow: 2px 2px 0 #000;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+        }
+        #controls-hint {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            color: #ccc;
+            font-size: 14px;
+            text-align: right;
+            pointer-events: none;
+        }
+        #game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: yellow;
+            font-size: 40px;
+            display: none;
+            text-align: center;
+            text-shadow: 4px 4px 0 #000;
+            background: rgba(0, 0, 0, 0.9);
+            padding: 30px;
+            border: 4px solid white;
+            z-index: 20;
+        }
+        .bar-container {
+            width: 200px;
+            height: 20px;
+            border: 2px solid white;
+            background: #333;
+        }
+        #fuel-bar {
+            width: 100%;
+            height: 100%;
+            background-color: #f0f;
+            transition: width 0.1s;
+        }
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            width: 210px;
+        }
+        #cam-indicator {
+            color: cyan;
+            font-weight: bold;
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="ui">
+        <div class="info-row">
+            <span>SCORE: <span id="score">0</span></span>
+        </div>
+        <div class="info-row">
+            <span style="color: #f1c40f;">LIVES: <span id="lives">3</span></span>
+        </div>
+        <div style="margin-top: 5px;">FUEL</div>
+        <div class="bar-container">
+            <div id="fuel-bar"></div>
+        </div>
+    </div>
+
+    <div id="controls-hint">
+        WASD / Setas: Mover<br>
+        Espaço: Atirar<br>
+        Tecla C: Câmera <span id="cam-indicator">[PADRÃO]</span><br>
+        <b>Destrua pontes para passar o dia!</b>
+    </div>
+
+    <div id="game-over">
+        GAME OVER<br>
+        <span style="font-size: 20px; color: #fff;">SCORE FINAL: <span id="final-score">0</span></span><br><br>
+        <span style="font-size: 18px; color: #ccc;">Pressione ENTER para reiniciar</span>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- CONFIGURAÇÕES ---
+        const GAME_SPEED = 0.5;
+        const PLAYER_SPEED = 0.3;
+        const SHOOT_SPEED = 1.5;
+        const SPAWN_DISTANCE = 150;
+        const DELETE_DISTANCE = 20;
+        const BRIDGE_FREQUENCY = 160; // Pontes mais espaçadas (2x)
+        
+        // Ciclo Dia/Noite
+        const SKY_COLORS = [0x2c3e50, 0xd35400, 0x050505]; // Azul, Laranja, Preto
+        let currentSkyIndex = 0;
+
+        // Estados
+        let score = 0;
+        let fuel = 100;
+        let lives = 3;
+        let isGameOver = false;
+        let isInvulnerable = false;
+        let spawnCounter = 0;
+        let cameraMode = 0; 
+
+        // Elementos DOM
+        const scoreEl = document.getElementById('score');
+        const livesEl = document.getElementById('lives');
+        const fuelEl = document.getElementById('fuel-bar');
+        const gameOverEl = document.getElementById('game-over');
+        const finalScoreEl = document.getElementById('final-score');
+        const camIndicatorEl = document.getElementById('cam-indicator');
+
+        // --- CENA ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(SKY_COLORS[0]);
+        scene.fog = new THREE.Fog(SKY_COLORS[0], 20, SPAWN_DISTANCE);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 250);
+        camera.position.set(0, 15, 10);
+        camera.lookAt(0, 0, -10);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(10, 20, 10);
+        dirLight.castShadow = true;
+        scene.add(dirLight);
+
+        // --- MATERIAIS ---
+        const matGround = new THREE.MeshStandardMaterial({ color: 0x27ae60 });
+        // Água será manipulada, então usamos phong para brilho
+        const matWater = new THREE.MeshPhongMaterial({ color: 0x2980b9, shininess: 50, flatShading: true });
+        
+        const COLOR_ENEMY = 0xc0392b; 
+        const COLOR_BOAT = 0xd35400; 
+        const COLOR_FUEL = 0xff00ff;
+        const COLOR_PLAYER = 0xf1c40f;
+        const COLOR_BRIDGE = 0x555555;
+        const COLOR_TRAIL = 0xffffff;
+
+        const matEnemy = new THREE.MeshStandardMaterial({ color: COLOR_ENEMY });
+        const matBoat = new THREE.MeshStandardMaterial({ color: COLOR_BOAT });
+        const matFuel = new THREE.MeshStandardMaterial({ color: COLOR_FUEL });
+        const matPlayer = new THREE.MeshStandardMaterial({ color: COLOR_PLAYER });
+        const matBridge = new THREE.MeshStandardMaterial({ color: COLOR_BRIDGE });
+        const matRoad = new THREE.MeshStandardMaterial({ color: 0xf1c40f });
+        const matInvulnerable = new THREE.MeshStandardMaterial({ color: 0xffffff, wireframe: true });
+        const matTrail = new THREE.MeshBasicMaterial({ color: COLOR_TRAIL, transparent: true, opacity: 0.6 });
+
+        // --- JOGADOR ---
+        const playerGroup = new THREE.Group();
+        const bodyGeo = new THREE.ConeGeometry(0.5, 2, 8);
+        bodyGeo.rotateX(Math.PI / 2);
+        const wingGeo = new THREE.BoxGeometry(2.5, 0.1, 0.8);
+        
+        const bodyMesh = new THREE.Mesh(bodyGeo, matPlayer);
+        const wingMesh = new THREE.Mesh(wingGeo, matPlayer);
+        wingMesh.position.z = 0.5;
+        
+        playerGroup.add(bodyMesh);
+        playerGroup.add(wingMesh);
+        playerGroup.position.y = 1;
+        scene.add(playerGroup);
+
+        // --- ÁGUA ANIMADA ---
+        // Aumentamos os segmentos para poder criar ondas
+        const waterGeo = new THREE.PlaneGeometry(150, 500, 40, 40);
+        const water = new THREE.Mesh(waterGeo, matWater);
+        water.rotation.x = -Math.PI / 2;
+        water.position.y = -0.5; // Um pouco mais baixo para dar volume as ondas
+        scene.add(water);
+
+        // Arrays
+        let terrainChunks = [];
+        let enemies = [];
+        let fuels = [];
+        let bullets = [];
+        let bridges = [];
+        let particles = [];
+        let trails = [];
+
+        // --- PARTICLES & TRAILS ---
+        function createExplosion(position, color, count = 15) {
+            const geo = new THREE.BoxGeometry(0.4, 0.4, 0.4);
+            const mat = new THREE.MeshBasicMaterial({ color: color });
+            for(let i = 0; i < count; i++) {
+                const mesh = new THREE.Mesh(geo, mat);
+                mesh.position.copy(position);
+                mesh.position.x += (Math.random() - 0.5);
+                mesh.position.y += (Math.random() - 0.5);
+                mesh.userData = {
+                    velocity: new THREE.Vector3((Math.random()-0.5)*0.8, (Math.random()-0.5)*0.8+0.5, (Math.random()-0.5)*0.8),
+                    life: 1.0
+                };
+                scene.add(mesh);
+                particles.push(mesh);
+            }
+        }
+
+        function spawnTrail() {
+            // Cria dois cubinhos nas pontas das asas
+            // Asa tem largura 2.5, então pontas são aprox +/- 1.2
+            const offsets = [-1.2, 1.2];
+            offsets.forEach(off => {
+                const t = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.1, 0.2), matTrail);
+                t.position.set(
+                    playerGroup.position.x + off,
+                    playerGroup.position.y,
+                    playerGroup.position.z + 0.8 // Atrás da asa
+                );
+                scene.add(t);
+                trails.push({ mesh: t, life: 1.0 });
+            });
+        }
+
+        function updateVisualEffects() {
+            // 1. Partículas de Explosão
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.position.add(p.userData.velocity);
+                p.userData.velocity.y -= 0.02;
+                p.rotation.x += 0.1; p.rotation.z += 0.1;
+                p.scale.multiplyScalar(0.95);
+                if (p.scale.x < 0.05) { scene.remove(p); particles.splice(i, 1); }
+            }
+
+            // 2. Rastros do Jato
+            for (let i = trails.length - 1; i >= 0; i--) {
+                const t = trails[i];
+                t.life -= 0.05; // Desaparece rápido
+                t.mesh.scale.multiplyScalar(0.9); // Diminui
+                t.mesh.position.z += 0.1; // Fica para trás
+                t.mesh.material.opacity = t.life * 0.6;
+                
+                if (t.life <= 0) {
+                    scene.remove(t.mesh);
+                    trails.splice(i, 1);
+                }
+            }
+
+            // 3. Água Animada (Vertex Displacement)
+            const time = performance.now() * 0.002;
+            const positionAttribute = waterGeo.attributes.position;
+            
+            for (let i = 0; i < positionAttribute.count; i++) {
+                const x = positionAttribute.getX(i);
+                const y = positionAttribute.getY(i); // Y da geometria é Z no mundo (por causa da rotação)
+                
+                // Fórmula de onda simples: combinação de senos
+                const zWave = Math.sin(x * 0.2 + time) * 0.3 + Math.cos(y * 0.15 + time) * 0.3;
+                
+                // Aplica no Z da geometria (que vira Y/Altura no mundo)
+                positionAttribute.setZ(i, zWave);
+            }
+            positionAttribute.needsUpdate = true; // Importante para o Three.js redesenhar
+            waterGeo.computeVertexNormals(); // Recalcula iluminação para ficar bonito
+
+            // 4. Ciclo Dia/Noite (Lerp)
+            const targetColor = new THREE.Color(SKY_COLORS[currentSkyIndex]);
+            scene.background.lerp(targetColor, 0.02);
+            scene.fog.color.lerp(targetColor, 0.02);
+            
+            // Muda a luz direcional baseado no ciclo
+            if (currentSkyIndex === 2) { // Noite
+                 dirLight.intensity = THREE.MathUtils.lerp(dirLight.intensity, 0.1, 0.02);
+                 ambientLight.intensity = THREE.MathUtils.lerp(ambientLight.intensity, 0.2, 0.02);
+            } else { // Dia/Tarde
+                 dirLight.intensity = THREE.MathUtils.lerp(dirLight.intensity, 0.8, 0.02);
+                 ambientLight.intensity = THREE.MathUtils.lerp(ambientLight.intensity, 0.6, 0.02);
+            }
+        }
+
+        // --- HELPER DE CRIAÇÃO ---
+        function createBlock(x, z, type, width = 2) {
+            let mesh;
+            if (type === 'ground') {
+                const height = Math.random() * 3 + 1;
+                mesh = new THREE.Mesh(new THREE.BoxGeometry(2, height, 2), matGround);
+                mesh.position.set(x, height / 2, z);
+            } 
+            else if (type === 'enemy_heli') {
+                mesh = new THREE.Group();
+                const body = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1, 1), matEnemy);
+                const rotor = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 0.2), new THREE.MeshBasicMaterial({color:0x000000}));
+                rotor.position.y = 0.6;
+                mesh.add(body);
+                mesh.add(rotor);
+                mesh.position.set(x, 1, z);
+                mesh.userData = { type: 'heli', active: true };
+                mesh.update = () => { rotor.rotation.y += 0.5; };
+            } 
+            else if (type === 'enemy_boat') {
+                mesh = new THREE.Group();
+                const hull = new THREE.Mesh(new THREE.BoxGeometry(2, 0.8, 1.2), matBoat);
+                const cabin = new THREE.Mesh(new THREE.BoxGeometry(1, 0.8, 0.8), matBoat);
+                cabin.position.y = 0.5; cabin.position.z = 0.2;
+                mesh.add(hull); mesh.add(cabin);
+                mesh.position.set(x, 0.5, z);
+                mesh.userData = { type: 'boat', active: true };
+            }
+            else if (type === 'fuel') {
+                mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), matFuel);
+                mesh.position.set(x, 1, z);
+            } else if (type === 'bridge') {
+                mesh = new THREE.Group();
+                const roadBase = new THREE.Mesh(new THREE.BoxGeometry(width, 1, 2), matBridge);
+                const stripe = new THREE.Mesh(new THREE.BoxGeometry(width, 1.05, 0.5), matRoad);
+                mesh.add(roadBase); mesh.add(stripe);
+                mesh.position.set(x, 0.5, z);
+                mesh.userData = { active: true };
+            }
+
+            if (mesh) {
+                mesh.castShadow = true;
+                if(type !== 'bridge') mesh.receiveShadow = true;
+                scene.add(mesh);
+                return mesh;
+            }
+            return null;
+        }
+
+        let nextSpawnZ = -20;
+        function spawnWorldRow() {
+            // RIO MAIS LARGO (18 ao invés de 10)
+            const centerOffset = Math.sin(nextSpawnZ * 0.05) * 5; 
+            const riverGap = 18 + Math.sin(nextSpawnZ * 0.08) * 6; 
+
+            const leftBankX = centerOffset - (riverGap / 2) - 2;
+            const rightBankX = centerOffset + (riverGap / 2) + 2;
+
+            for (let i = 0; i < 5; i++) {
+                terrainChunks.push(createBlock(leftBankX - (i * 2), nextSpawnZ, 'ground'));
+                terrainChunks.push(createBlock(rightBankX + (i * 2), nextSpawnZ, 'ground'));
+            }
+            spawnCounter++;
+            if (spawnCounter >= BRIDGE_FREQUENCY) {
+                spawnCounter = 0;
+                const bridgeWidth = riverGap + 4;
+                bridges.push(createBlock(centerOffset, nextSpawnZ, 'bridge', bridgeWidth));
+            } else {
+                if (Math.random() < 0.15) {
+                    const objX = centerOffset + (Math.random() * (riverGap - 4) - (riverGap - 4) / 2);
+                    if (Math.random() < 0.3) {
+                        fuels.push(createBlock(objX, nextSpawnZ, 'fuel'));
+                    } else {
+                        if (Math.random() < 0.5) {
+                            const boat = createBlock(objX, nextSpawnZ, 'enemy_boat');
+                            boat.userData.minX = centerOffset - (riverGap / 2) + 1.5;
+                            boat.userData.maxX = centerOffset + (riverGap / 2) - 1.5;
+                            boat.userData.speed = 0.15;
+                            boat.userData.direction = Math.random() > 0.5 ? 1 : -1;
+                            enemies.push(boat);
+                        } else {
+                            enemies.push(createBlock(objX, nextSpawnZ, 'enemy_heli'));
+                        }
+                    }
+                }
+                if (Math.random() < 0.02 && riverGap > 12) {
+                    terrainChunks.push(createBlock(centerOffset, nextSpawnZ, 'ground'));
+                }
+            }
+            nextSpawnZ -= 3;
+        }
+        for (let i = 0; i < 40; i++) spawnWorldRow();
+
+        // --- CONTROLES ---
+        const keys = { ArrowLeft: false, ArrowRight: false, ArrowUp: false, ArrowDown: false, KeyW: false, KeyA: false, KeyS: false, KeyD: false };
+        
+        window.addEventListener('keydown', (e) => {
+            if (e.code === "Space" && !isGameOver) shoot();
+            if (e.code === "Enter" && isGameOver) resetGame();
+            if (e.code === "KeyC") cycleCamera();
+            if (keys.hasOwnProperty(e.code)) keys[e.code] = true;
+        });
+        window.addEventListener('keyup', (e) => {
+            if (keys.hasOwnProperty(e.code)) keys[e.code] = false;
+        });
+
+        function cycleCamera() {
+            cameraMode = (cameraMode + 1) % 3;
+            bodyMesh.visible = true;
+            wingMesh.visible = true;
+            
+            if (cameraMode === 0) {
+                camIndicatorEl.innerText = "[PADRÃO]";
+                scene.fog.near = 20; scene.fog.far = SPAWN_DISTANCE;
+            } else if (cameraMode === 1) {
+                camIndicatorEl.innerText = "[TOP DOWN]";
+                scene.fog.near = 50; scene.fog.far = SPAWN_DISTANCE + 20;
+            } else if (cameraMode === 2) {
+                camIndicatorEl.innerText = "[COCKPIT]";
+                scene.fog.near = 10; scene.fog.far = SPAWN_DISTANCE;
+                bodyMesh.visible = false;
+                wingMesh.visible = false;
+            }
+        }
+
+        function shoot() {
+            const bullet = new THREE.Mesh(new THREE.SphereGeometry(0.25), new THREE.MeshBasicMaterial({ color: 0xffff00 }));
+            bullet.position.copy(playerGroup.position);
+            bullet.position.z -= 1;
+            scene.add(bullet);
+            bullets.push(bullet);
+        }
+
+        function handlePlayerHit() {
+            if (isInvulnerable || isGameOver) return;
+            createExplosion(playerGroup.position, COLOR_PLAYER, 30);
+            lives--;
+            livesEl.innerText = lives;
+            fuel = 100;
+            fuelEl.style.width = '100%';
+            if (lives <= 0) triggerGameOver();
+            else respawnPlayer();
+        }
+
+        function respawnPlayer() {
+            isInvulnerable = true;
+            bodyMesh.visible = false;
+            wingMesh.visible = false;
+            setTimeout(() => {
+                if(cameraMode !== 2) {
+                    bodyMesh.visible = true;
+                    wingMesh.visible = true;
+                }
+                bodyMesh.material = matInvulnerable;
+                wingMesh.material = matInvulnerable;
+                playerGroup.position.x = 0; 
+                const safeZone = 15;
+                const clearArea = (arr) => arr.filter(e => {
+                    if (Math.abs(e.position.z - playerGroup.position.z) < safeZone) { scene.remove(e); return false; }
+                    return true;
+                });
+                enemies = clearArea(enemies);
+                bridges = clearArea(bridges); 
+                terrainChunks = terrainChunks.filter(t => {
+                    if (Math.abs(t.position.z - playerGroup.position.z) < safeZone && Math.abs(t.position.x) < 5) { scene.remove(t); return false; }
+                    return true;
+                });
+                setTimeout(() => {
+                    isInvulnerable = false;
+                    bodyMesh.material = matPlayer;
+                    wingMesh.material = matPlayer;
+                }, 2000);
+            }, 500);
+        }
+
+        function triggerGameOver() {
+            isGameOver = true;
+            finalScoreEl.innerText = score;
+            gameOverEl.style.display = 'block';
+        }
+
+        function resetGame() {
+            [terrainChunks, enemies, fuels, bullets, bridges, particles, trails].forEach(arr => arr.forEach(o => scene.remove(o)));
+            terrainChunks = []; enemies = []; fuels = []; bullets = []; bridges = []; particles = []; trails = [];
+            score = 0; fuel = 100; lives = 3; spawnCounter = 0; currentSkyIndex = 0;
+            
+            // Reset Sky
+            scene.background.setHex(SKY_COLORS[0]);
+            scene.fog.color.setHex(SKY_COLORS[0]);
+            dirLight.intensity = 0.8; ambientLight.intensity = 0.6;
+
+            isGameOver = false;
+            scoreEl.innerText = "0"; livesEl.innerText = "3";
+            gameOverEl.style.display = 'none';
+            playerGroup.position.set(0, 1, 0);
+            nextSpawnZ = -20;
+            bodyMesh.material = matPlayer;
+            wingMesh.material = matPlayer;
+            for (let i = 0; i < 40; i++) spawnWorldRow();
+            if(cameraMode === 2) {
+                bodyMesh.visible = false;
+                wingMesh.visible = false;
+            } else {
+                bodyMesh.visible = true;
+                wingMesh.visible = true;
+            }
+        }
+
+        const playerBox = new THREE.Box3();
+        const tempBox = new THREE.Box3();
+
+        function update() {
+            if (isGameOver) return;
+
+            // Movimento
+            let moveX = 0;
+            if (keys.ArrowLeft || keys.KeyA) moveX = -1;
+            if (keys.ArrowRight || keys.KeyD) moveX = 1;
+            playerGroup.position.x += moveX * PLAYER_SPEED;
+
+            let currentSpeed = GAME_SPEED;
+            if (keys.ArrowUp || keys.KeyW) currentSpeed *= 1.5;
+            if (keys.ArrowDown || keys.KeyS) currentSpeed *= 0.5;
+
+            playerGroup.position.z -= currentSpeed;
+            // Água segue o jogador
+            water.position.z = playerGroup.position.z;
+
+            // Câmeras
+            if (cameraMode === 0) {
+                camera.position.z = playerGroup.position.z + 12;
+                camera.position.x = playerGroup.position.x * 0.4;
+                camera.position.y = 15;
+                camera.lookAt(playerGroup.position.x * 0.4, 0, playerGroup.position.z - 10);
+                camera.rotation.z = 0;
+                spawnTrail(); // Só gera rastro se não for cockpit
+            } else if (cameraMode === 1) {
+                camera.position.set(playerGroup.position.x, 40, playerGroup.position.z);
+                camera.lookAt(playerGroup.position.x, 0, playerGroup.position.z);
+                camera.rotation.set(-Math.PI / 2, 0, 0);
+                spawnTrail();
+            } else if (cameraMode === 2) {
+                camera.position.x = playerGroup.position.x;
+                camera.position.y = playerGroup.position.y + 0.5; 
+                camera.position.z = playerGroup.position.z - 0.5; 
+                camera.lookAt(playerGroup.position.x, playerGroup.position.y, playerGroup.position.z - 50);
+                camera.rotation.z = -moveX * 0.2; 
+                // Não spawna trail no cockpit
+            }
+
+            // Update Efeitos Visuais (Partículas, Trails, Água, Céu)
+            updateVisualEffects();
+
+            // Combustível
+            fuel -= 0.1;
+            if (keys.ArrowUp || keys.KeyW) fuel -= 0.05;
+            fuelEl.style.width = Math.max(0, fuel) + '%';
+            if (fuel <= 0) handlePlayerHit();
+
+            // Inimigos
+            enemies.forEach(e => { 
+                if(e.update) e.update(); 
+                if(e.userData.type === 'boat') {
+                    e.position.x += e.userData.speed * e.userData.direction;
+                    if (e.position.x > e.userData.maxX) {
+                        e.position.x = e.userData.maxX; e.userData.direction = -1;
+                    }
+                    if (e.position.x < e.userData.minX) {
+                        e.position.x = e.userData.minX; e.userData.direction = 1;
+                    }
+                }
+            });
+
+            // Colisões
+            playerBox.setFromObject(playerGroup);
+            playerBox.expandByScalar(-0.3);
+
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                let b = bullets[i];
+                b.position.z -= SHOOT_SPEED;
+                if (b.position.z < playerGroup.position.z - 80) { scene.remove(b); bullets.splice(i, 1); continue; }
+                
+                tempBox.setFromObject(b);
+                let hit = false;
+                for (let j = enemies.length - 1; j >= 0; j--) {
+                    if (tempBox.intersectsBox(new THREE.Box3().setFromObject(enemies[j]))) {
+                        const target = enemies[j];
+                        createExplosion(target.position, target.userData.type === 'boat' ? COLOR_BOAT : COLOR_ENEMY);
+                        scene.remove(target); enemies.splice(j, 1);
+                        scene.remove(b); bullets.splice(i, 1);
+                        score += 100; scoreEl.innerText = score; hit = true; break;
+                    }
+                }
+                if (hit) continue;
+                for (let k = bridges.length - 1; k >= 0; k--) {
+                    if (tempBox.intersectsBox(new THREE.Box3().setFromObject(bridges[k]))) {
+                        createExplosion(bridges[k].position, COLOR_BRIDGE, 25);
+                        scene.remove(bridges[k]); bridges.splice(k, 1);
+                        scene.remove(b); bullets.splice(i, 1);
+                        score += 500; scoreEl.innerText = score; 
+                        
+                        // ** MUDANÇA DE DIA/NOITE **
+                        currentSkyIndex = (currentSkyIndex + 1) % SKY_COLORS.length;
+                        
+                        hit = true; break;
+                    }
+                }
+                if (hit) continue;
+                for (let k = fuels.length - 1; k >= 0; k--) {
+                    if (tempBox.intersectsBox(new THREE.Box3().setFromObject(fuels[k]))) {
+                        createExplosion(fuels[k].position, COLOR_FUEL);
+                        scene.remove(fuels[k]); fuels.splice(k, 1);
+                        scene.remove(b); bullets.splice(i, 1);
+                        break;
+                    }
+                }
+            }
+
+            if (!isInvulnerable) {
+                for (let t of terrainChunks) {
+                    if (t.position.z > playerGroup.position.z + 5) continue;
+                    if (playerBox.intersectsBox(new THREE.Box3().setFromObject(t))) { handlePlayerHit(); break; }
+                }
+                for (let e of enemies) {
+                    if (playerBox.intersectsBox(new THREE.Box3().setFromObject(e))) { handlePlayerHit(); break; }
+                }
+                for (let b of bridges) {
+                     if (playerBox.intersectsBox(new THREE.Box3().setFromObject(b))) { handlePlayerHit(); break; }
+                }
+            }
+
+            for (let i = fuels.length - 1; i >= 0; i--) {
+                if (playerBox.intersectsBox(new THREE.Box3().setFromObject(fuels[i]))) {
+                    fuel = 100; score += 50; scoreEl.innerText = score;
+                    scene.remove(fuels[i]); fuels.splice(i, 1);
+                }
+            }
+
+            if (playerGroup.position.z < nextSpawnZ + SPAWN_DISTANCE) spawnWorldRow();
+            
+            const removeOld = (arr) => {
+                while(arr.length > 0 && arr[0].position.z > camera.position.z + DELETE_DISTANCE) {
+                    scene.remove(arr[0]); arr.shift();
+                }
+            };
+            removeOld(terrainChunks); removeOld(enemies); removeOld(fuels); removeOld(bridges);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
