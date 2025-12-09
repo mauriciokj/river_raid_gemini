@@ -2,7 +2,7 @@
 <html lang="pt-br">
 <head>
     <meta charset="UTF-8">
-    <title>River Raid 3D - Full Experience</title>
+    <title>River Raid 3D - Final Version</title>
     <style>
         body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Courier New', Courier, monospace; }
         #ui {
@@ -58,9 +58,21 @@
             justify-content: space-between;
             width: 210px;
         }
+        .hiscore-row {
+            color: #bdc3c7;
+            font-size: 16px;
+        }
         #cam-indicator {
             color: cyan;
             font-weight: bold;
+        }
+        @keyframes flashGreen {
+            0% { color: #f1c40f; transform: scale(1); }
+            50% { color: #2ecc71; transform: scale(1.5); }
+            100% { color: #f1c40f; transform: scale(1); }
+        }
+        .life-gain {
+            animation: flashGreen 0.5s ease-in-out;
         }
     </style>
     <script type="importmap">
@@ -74,28 +86,33 @@
 <body>
 
     <div id="ui">
-        <div class="info-row">
-            <span>SCORE: <span id="score">0</span></span>
+        <div class="info-row hiscore-row">
+            HI-SCORE: <span id="highscore">0</span>
         </div>
         <div class="info-row">
-            <span style="color: #f1c40f;">LIVES: <span id="lives">3</span></span>
+            SCORE: <span id="score">0</span>
+        </div>
+        <div class="info-row">
+            <span style="color: #f1c40f;" id="lives-container">LIVES: <span id="lives">3</span></span>
         </div>
         <div style="margin-top: 5px;">FUEL</div>
         <div class="bar-container">
             <div id="fuel-bar"></div>
         </div>
+        <div style="font-size: 14px; color: #aaa; margin-top: 5px;">Pontes: <span id="bridge-count">0</span></div>
     </div>
 
     <div id="controls-hint">
         WASD / Setas: Mover<br>
         Espaço: Atirar<br>
         Tecla C: Câmera <span id="cam-indicator">[PADRÃO]</span><br>
-        <b>Destrua pontes para passar o dia!</b>
+        <b>+1 Vida a cada 5 pontes!</b>
     </div>
 
     <div id="game-over">
         GAME OVER<br>
-        <span style="font-size: 20px; color: #fff;">SCORE FINAL: <span id="final-score">0</span></span><br><br>
+        <span style="font-size: 20px; color: #fff;">SCORE: <span id="final-score">0</span></span><br>
+        <span style="font-size: 16px; color: #ccc;">RECORD: <span id="final-highscore">0</span></span><br><br>
         <span style="font-size: 18px; color: #ccc;">Pressione ENTER para reiniciar</span>
     </div>
 
@@ -106,18 +123,20 @@
         const GAME_SPEED = 0.5;
         const PLAYER_SPEED = 0.3;
         const SHOOT_SPEED = 1.5;
-        const SPAWN_DISTANCE = 150;
+        const SPAWN_DISTANCE = 160;
         const DELETE_DISTANCE = 20;
-        const BRIDGE_FREQUENCY = 160; // Pontes mais espaçadas (2x)
+        const BRIDGE_FREQUENCY = 160; 
         
-        // Ciclo Dia/Noite
-        const SKY_COLORS = [0x2c3e50, 0xd35400, 0x050505]; // Azul, Laranja, Preto
+        // Cores do Céu
+        const SKY_COLORS = [0x2c3e50, 0xd35400, 0x020202]; 
         let currentSkyIndex = 0;
 
         // Estados
         let score = 0;
+        let highScore = localStorage.getItem('rr3d_highscore') || 0;
         let fuel = 100;
         let lives = 3;
+        let bridgesDestroyed = 0; 
         let isGameOver = false;
         let isInvulnerable = false;
         let spawnCounter = 0;
@@ -125,11 +144,17 @@
 
         // Elementos DOM
         const scoreEl = document.getElementById('score');
+        const highScoreEl = document.getElementById('highscore');
         const livesEl = document.getElementById('lives');
+        const livesContainer = document.getElementById('lives-container');
         const fuelEl = document.getElementById('fuel-bar');
         const gameOverEl = document.getElementById('game-over');
         const finalScoreEl = document.getElementById('final-score');
+        const finalHighScoreEl = document.getElementById('final-highscore');
         const camIndicatorEl = document.getElementById('cam-indicator');
+        const bridgeCountEl = document.getElementById('bridge-count');
+
+        highScoreEl.innerText = highScore;
 
         // --- CENA ---
         const scene = new THREE.Scene();
@@ -145,7 +170,7 @@
         renderer.shadowMap.enabled = true;
         document.body.appendChild(renderer.domElement);
 
-        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
         scene.add(ambientLight);
 
         const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
@@ -155,11 +180,12 @@
 
         // --- MATERIAIS ---
         const matGround = new THREE.MeshStandardMaterial({ color: 0x27ae60 });
-        // Água será manipulada, então usamos phong para brilho
-        const matWater = new THREE.MeshPhongMaterial({ color: 0x2980b9, shininess: 50, flatShading: true });
+        const matWater = new THREE.MeshPhongMaterial({ color: 0x2980b9, shininess: 60, flatShading: true });
         
         const COLOR_ENEMY = 0xc0392b; 
         const COLOR_BOAT = 0xd35400; 
+        const COLOR_TANK = 0x666666; 
+        const COLOR_JET = 0x95a5a6;  
         const COLOR_FUEL = 0xff00ff;
         const COLOR_PLAYER = 0xf1c40f;
         const COLOR_BRIDGE = 0x555555;
@@ -167,12 +193,17 @@
 
         const matEnemy = new THREE.MeshStandardMaterial({ color: COLOR_ENEMY });
         const matBoat = new THREE.MeshStandardMaterial({ color: COLOR_BOAT });
+        const matTank = new THREE.MeshStandardMaterial({ color: COLOR_TANK });
+        const matJet = new THREE.MeshStandardMaterial({ color: COLOR_JET });
         const matFuel = new THREE.MeshStandardMaterial({ color: COLOR_FUEL });
         const matPlayer = new THREE.MeshStandardMaterial({ color: COLOR_PLAYER });
         const matBridge = new THREE.MeshStandardMaterial({ color: COLOR_BRIDGE });
         const matRoad = new THREE.MeshStandardMaterial({ color: 0xf1c40f });
         const matInvulnerable = new THREE.MeshStandardMaterial({ color: 0xffffff, wireframe: true });
         const matTrail = new THREE.MeshBasicMaterial({ color: COLOR_TRAIL, transparent: true, opacity: 0.6 });
+        const matEnemyBullet = new THREE.MeshBasicMaterial({ color: 0xff4400 });
+        const matLighthouse = new THREE.MeshStandardMaterial({ color: 0xffffff });
+        const matLighthouseRed = new THREE.MeshStandardMaterial({ color: 0xff0000 });
 
         // --- JOGADOR ---
         const playerGroup = new THREE.Group();
@@ -189,12 +220,10 @@
         playerGroup.position.y = 1;
         scene.add(playerGroup);
 
-        // --- ÁGUA ANIMADA ---
-        // Aumentamos os segmentos para poder criar ondas
-        const waterGeo = new THREE.PlaneGeometry(150, 500, 40, 40);
+        const waterGeo = new THREE.PlaneGeometry(150, 500, 50, 50);
         const water = new THREE.Mesh(waterGeo, matWater);
         water.rotation.x = -Math.PI / 2;
-        water.position.y = -0.5; // Um pouco mais baixo para dar volume as ondas
+        water.position.y = -0.5;
         scene.add(water);
 
         // Arrays
@@ -202,11 +231,23 @@
         let enemies = [];
         let fuels = [];
         let bullets = [];
+        let enemyBullets = [];
         let bridges = [];
         let particles = [];
         let trails = [];
 
-        // --- PARTICLES & TRAILS ---
+        // --- PONTUAÇÃO ---
+        function addScore(points) {
+            score += points;
+            scoreEl.innerText = score;
+            if (score > highScore) {
+                highScore = score;
+                highScoreEl.innerText = highScore;
+                localStorage.setItem('rr3d_highscore', highScore);
+            }
+        }
+
+        // --- FX ---
         function createExplosion(position, color, count = 15) {
             const geo = new THREE.BoxGeometry(0.4, 0.4, 0.4);
             const mat = new THREE.MeshBasicMaterial({ color: color });
@@ -225,23 +266,16 @@
         }
 
         function spawnTrail() {
-            // Cria dois cubinhos nas pontas das asas
-            // Asa tem largura 2.5, então pontas são aprox +/- 1.2
             const offsets = [-1.2, 1.2];
             offsets.forEach(off => {
                 const t = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.1, 0.2), matTrail);
-                t.position.set(
-                    playerGroup.position.x + off,
-                    playerGroup.position.y,
-                    playerGroup.position.z + 0.8 // Atrás da asa
-                );
+                t.position.set(playerGroup.position.x + off, playerGroup.position.y, playerGroup.position.z + 0.8);
                 scene.add(t);
                 trails.push({ mesh: t, life: 1.0 });
             });
         }
 
         function updateVisualEffects() {
-            // 1. Partículas de Explosão
             for (let i = particles.length - 1; i >= 0; i--) {
                 const p = particles[i];
                 p.position.add(p.userData.velocity);
@@ -250,54 +284,37 @@
                 p.scale.multiplyScalar(0.95);
                 if (p.scale.x < 0.05) { scene.remove(p); particles.splice(i, 1); }
             }
-
-            // 2. Rastros do Jato
             for (let i = trails.length - 1; i >= 0; i--) {
                 const t = trails[i];
-                t.life -= 0.05; // Desaparece rápido
-                t.mesh.scale.multiplyScalar(0.9); // Diminui
-                t.mesh.position.z += 0.1; // Fica para trás
-                t.mesh.material.opacity = t.life * 0.6;
-                
-                if (t.life <= 0) {
-                    scene.remove(t.mesh);
-                    trails.splice(i, 1);
-                }
+                t.life -= 0.05; t.mesh.scale.multiplyScalar(0.9);
+                t.mesh.position.z += 0.1; t.mesh.material.opacity = t.life * 0.6;
+                if (t.life <= 0) { scene.remove(t.mesh); trails.splice(i, 1); }
             }
-
-            // 3. Água Animada (Vertex Displacement)
             const time = performance.now() * 0.002;
             const positionAttribute = waterGeo.attributes.position;
-            
             for (let i = 0; i < positionAttribute.count; i++) {
                 const x = positionAttribute.getX(i);
-                const y = positionAttribute.getY(i); // Y da geometria é Z no mundo (por causa da rotação)
-                
-                // Fórmula de onda simples: combinação de senos
+                const y = positionAttribute.getY(i);
                 const zWave = Math.sin(x * 0.2 + time) * 0.3 + Math.cos(y * 0.15 + time) * 0.3;
-                
-                // Aplica no Z da geometria (que vira Y/Altura no mundo)
                 positionAttribute.setZ(i, zWave);
             }
-            positionAttribute.needsUpdate = true; // Importante para o Three.js redesenhar
-            waterGeo.computeVertexNormals(); // Recalcula iluminação para ficar bonito
+            positionAttribute.needsUpdate = true;
+            waterGeo.computeVertexNormals();
 
-            // 4. Ciclo Dia/Noite (Lerp)
             const targetColor = new THREE.Color(SKY_COLORS[currentSkyIndex]);
             scene.background.lerp(targetColor, 0.02);
             scene.fog.color.lerp(targetColor, 0.02);
             
-            // Muda a luz direcional baseado no ciclo
-            if (currentSkyIndex === 2) { // Noite
+            if (currentSkyIndex === 2) {
                  dirLight.intensity = THREE.MathUtils.lerp(dirLight.intensity, 0.1, 0.02);
-                 ambientLight.intensity = THREE.MathUtils.lerp(ambientLight.intensity, 0.2, 0.02);
-            } else { // Dia/Tarde
+                 ambientLight.intensity = THREE.MathUtils.lerp(ambientLight.intensity, 0.1, 0.02);
+            } else {
                  dirLight.intensity = THREE.MathUtils.lerp(dirLight.intensity, 0.8, 0.02);
                  ambientLight.intensity = THREE.MathUtils.lerp(ambientLight.intensity, 0.6, 0.02);
             }
         }
 
-        // --- HELPER DE CRIAÇÃO ---
+        // --- CRIAÇÃO ---
         function createBlock(x, z, type, width = 2) {
             let mesh;
             if (type === 'ground') {
@@ -310,10 +327,12 @@
                 const body = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1, 1), matEnemy);
                 const rotor = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 0.2), new THREE.MeshBasicMaterial({color:0x000000}));
                 rotor.position.y = 0.6;
-                mesh.add(body);
-                mesh.add(rotor);
+                mesh.add(body); mesh.add(rotor);
+                const spot = new THREE.SpotLight(0xffffff, 0, 20, 0.5, 0.5, 1);
+                spot.position.set(0, 0, 0); spot.target.position.set(0, -5, 0); 
+                mesh.add(spot); mesh.add(spot.target);
                 mesh.position.set(x, 1, z);
-                mesh.userData = { type: 'heli', active: true };
+                mesh.userData = { type: 'heli', active: true, spot: spot };
                 mesh.update = () => { rotor.rotation.y += 0.5; };
             } 
             else if (type === 'enemy_boat') {
@@ -322,8 +341,36 @@
                 const cabin = new THREE.Mesh(new THREE.BoxGeometry(1, 0.8, 0.8), matBoat);
                 cabin.position.y = 0.5; cabin.position.z = 0.2;
                 mesh.add(hull); mesh.add(cabin);
+                const lightBulb = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.1), new THREE.MeshBasicMaterial({ color: 0x000000 }));
+                lightBulb.position.set(0, 0.5, -0.7);
+                mesh.add(lightBulb);
+                const spot = new THREE.SpotLight(0xffffaa, 0, 30, 0.6, 0.5, 1);
+                spot.position.set(0, 1.5, -0.5); spot.target.position.set(0, 0, -5);
+                mesh.add(spot); mesh.add(spot.target);
                 mesh.position.set(x, 0.5, z);
-                mesh.userData = { type: 'boat', active: true };
+                mesh.userData = { type: 'boat', active: true, bulb: lightBulb, spot: spot };
+            }
+            else if (type === 'enemy_tank') {
+                mesh = new THREE.Group();
+                const body = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 2), matTank);
+                const turret = new THREE.Mesh(new THREE.BoxGeometry(1, 0.8, 1.5), matTank);
+                turret.position.y = 0.8;
+                const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 1.5), matTank);
+                barrel.rotation.z = Math.PI / 2; barrel.position.y = 0.8; 
+                if (x < 0) barrel.position.x = 0.5; else barrel.position.x = -0.5;
+                mesh.add(body); mesh.add(turret); mesh.add(barrel);
+                mesh.position.set(x, 1.5, z);
+                mesh.userData = { type: 'tank', active: true, lastShot: 0, bank: x < 0 ? 'left' : 'right' };
+            }
+            else if (type === 'enemy_jet') {
+                mesh = new THREE.Group();
+                const fuselage = new THREE.Mesh(new THREE.ConeGeometry(0.4, 3, 8), matJet);
+                fuselage.rotation.x = Math.PI/2;
+                const wings = new THREE.Mesh(new THREE.BoxGeometry(3, 0.1, 1), matJet);
+                wings.position.z = 0.5;
+                mesh.add(fuselage); mesh.add(wings);
+                mesh.position.set(x, 5, z); 
+                mesh.userData = { type: 'jet', active: true };
             }
             else if (type === 'fuel') {
                 mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), matFuel);
@@ -333,13 +380,41 @@
                 const roadBase = new THREE.Mesh(new THREE.BoxGeometry(width, 1, 2), matBridge);
                 const stripe = new THREE.Mesh(new THREE.BoxGeometry(width, 1.05, 0.5), matRoad);
                 mesh.add(roadBase); mesh.add(stripe);
+
+                // FAROL
+                const lhGroup = new THREE.Group();
+                const pole = new THREE.Mesh(new THREE.BoxGeometry(1, 3, 1), matLighthouse);
+                pole.position.y = 1.5;
+                const top = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.5, 1.2), matLighthouseRed);
+                top.position.y = 3;
+                lhGroup.add(pole); lhGroup.add(top);
+                const beacon = new THREE.SpotLight(0xffff00, 0, 50, 0.5, 0.5, 1); // Inicializa desligado (intensidade 0)
+                beacon.position.set(0, 3.2, 0);
+                beacon.target.position.set(10, 0, 0);
+                lhGroup.add(beacon); lhGroup.add(beacon.target);
+                lhGroup.position.set(-width/2 + 2, 0.5, 0);
+                mesh.add(lhGroup);
+
                 mesh.position.set(x, 0.5, z);
-                mesh.userData = { active: true };
+                mesh.userData = { 
+                    active: true, 
+                    isDestroyed: false,
+                    roadParts: [roadBase, stripe], // Partes destrutíveis
+                    beacon: beacon, // Referencia para ligar/desligar
+                    beaconGroup: lhGroup, 
+                    beaconTarget: beacon.target 
+                };
+                
+                mesh.update = () => {
+                    const time = performance.now() * 0.003;
+                    mesh.userData.beaconTarget.position.x = Math.cos(time) * 10;
+                    mesh.userData.beaconTarget.position.z = Math.sin(time) * 10;
+                };
             }
 
             if (mesh) {
                 mesh.castShadow = true;
-                if(type !== 'bridge') mesh.receiveShadow = true;
+                if(type !== 'bridge' && type !== 'enemy_jet') mesh.receiveShadow = true;
                 scene.add(mesh);
                 return mesh;
             }
@@ -348,21 +423,40 @@
 
         let nextSpawnZ = -20;
         function spawnWorldRow() {
-            // RIO MAIS LARGO (18 ao invés de 10)
             const centerOffset = Math.sin(nextSpawnZ * 0.05) * 5; 
             const riverGap = 18 + Math.sin(nextSpawnZ * 0.08) * 6; 
+            const leftBankX = centerOffset - (riverGap / 2) - 3;
+            const rightBankX = centerOffset + (riverGap / 2) + 3;
 
-            const leftBankX = centerOffset - (riverGap / 2) - 2;
-            const rightBankX = centerOffset + (riverGap / 2) + 2;
+            const spawnBankObject = (x, z) => {
+                if (bridgesDestroyed >= 1 && Math.random() < 0.06) { 
+                     enemies.push(createBlock(x, z, 'enemy_tank'));
+                } else {
+                     terrainChunks.push(createBlock(x, z, 'ground'));
+                }
+            };
 
             for (let i = 0; i < 5; i++) {
-                terrainChunks.push(createBlock(leftBankX - (i * 2), nextSpawnZ, 'ground'));
-                terrainChunks.push(createBlock(rightBankX + (i * 2), nextSpawnZ, 'ground'));
+                if (i === 0) {
+                    spawnBankObject(leftBankX, nextSpawnZ);
+                    spawnBankObject(rightBankX, nextSpawnZ);
+                } else {
+                    terrainChunks.push(createBlock(leftBankX - (i * 2), nextSpawnZ, 'ground'));
+                    terrainChunks.push(createBlock(rightBankX + (i * 2), nextSpawnZ, 'ground'));
+                }
             }
+
+            if (bridgesDestroyed >= 2 && Math.random() < 0.04) {
+                const jetX = (Math.random() > 0.5 ? -15 : 15);
+                const jet = createBlock(jetX, nextSpawnZ, 'enemy_jet'); 
+                jet.userData.velX = (jetX > 0 ? -0.3 : 0.3); 
+                enemies.push(jet);
+            }
+
             spawnCounter++;
             if (spawnCounter >= BRIDGE_FREQUENCY) {
                 spawnCounter = 0;
-                const bridgeWidth = riverGap + 4;
+                const bridgeWidth = riverGap + 6;
                 bridges.push(createBlock(centerOffset, nextSpawnZ, 'bridge', bridgeWidth));
             } else {
                 if (Math.random() < 0.15) {
@@ -392,117 +486,99 @@
 
         // --- CONTROLES ---
         const keys = { ArrowLeft: false, ArrowRight: false, ArrowUp: false, ArrowDown: false, KeyW: false, KeyA: false, KeyS: false, KeyD: false };
-        
         window.addEventListener('keydown', (e) => {
             if (e.code === "Space" && !isGameOver) shoot();
             if (e.code === "Enter" && isGameOver) resetGame();
             if (e.code === "KeyC") cycleCamera();
             if (keys.hasOwnProperty(e.code)) keys[e.code] = true;
         });
-        window.addEventListener('keyup', (e) => {
-            if (keys.hasOwnProperty(e.code)) keys[e.code] = false;
-        });
+        window.addEventListener('keyup', (e) => { if (keys.hasOwnProperty(e.code)) keys[e.code] = false; });
 
         function cycleCamera() {
             cameraMode = (cameraMode + 1) % 3;
-            bodyMesh.visible = true;
-            wingMesh.visible = true;
-            
+            bodyMesh.visible = true; wingMesh.visible = true;
             if (cameraMode === 0) {
-                camIndicatorEl.innerText = "[PADRÃO]";
-                scene.fog.near = 20; scene.fog.far = SPAWN_DISTANCE;
+                camIndicatorEl.innerText = "[PADRÃO]"; scene.fog.near = 20; scene.fog.far = SPAWN_DISTANCE;
             } else if (cameraMode === 1) {
-                camIndicatorEl.innerText = "[TOP DOWN]";
-                scene.fog.near = 50; scene.fog.far = SPAWN_DISTANCE + 20;
+                camIndicatorEl.innerText = "[TOP DOWN]"; scene.fog.near = 50; scene.fog.far = SPAWN_DISTANCE + 20;
             } else if (cameraMode === 2) {
-                camIndicatorEl.innerText = "[COCKPIT]";
-                scene.fog.near = 10; scene.fog.far = SPAWN_DISTANCE;
-                bodyMesh.visible = false;
-                wingMesh.visible = false;
+                camIndicatorEl.innerText = "[COCKPIT]"; scene.fog.near = 10; scene.fog.far = SPAWN_DISTANCE;
+                bodyMesh.visible = false; wingMesh.visible = false;
             }
         }
 
         function shoot() {
             const bullet = new THREE.Mesh(new THREE.SphereGeometry(0.25), new THREE.MeshBasicMaterial({ color: 0xffff00 }));
-            bullet.position.copy(playerGroup.position);
-            bullet.position.z -= 1;
-            scene.add(bullet);
-            bullets.push(bullet);
+            bullet.position.copy(playerGroup.position); bullet.position.z -= 1;
+            scene.add(bullet); bullets.push(bullet);
+        }
+
+        function tankShoot(originPos, bank) {
+            const bullet = new THREE.Mesh(new THREE.SphereGeometry(0.3), matEnemyBullet);
+            bullet.position.copy(originPos);
+            const dirX = (bank === 'left') ? 1 : -1;
+            bullet.userData = { velocity: new THREE.Vector3(dirX * 0.3, 0, 0) }; 
+            scene.add(bullet); enemyBullets.push(bullet);
         }
 
         function handlePlayerHit() {
             if (isInvulnerable || isGameOver) return;
             createExplosion(playerGroup.position, COLOR_PLAYER, 30);
-            lives--;
-            livesEl.innerText = lives;
-            fuel = 100;
-            fuelEl.style.width = '100%';
+            lives--; livesEl.innerText = lives;
+            fuel = 100; fuelEl.style.width = '100%';
             if (lives <= 0) triggerGameOver();
             else respawnPlayer();
         }
 
+        function gainLife() {
+            lives++;
+            livesEl.innerText = lives;
+            livesContainer.classList.remove('life-gain');
+            void livesContainer.offsetWidth; 
+            livesContainer.classList.add('life-gain');
+        }
+
         function respawnPlayer() {
             isInvulnerable = true;
-            bodyMesh.visible = false;
-            wingMesh.visible = false;
+            bodyMesh.visible = false; wingMesh.visible = false;
             setTimeout(() => {
-                if(cameraMode !== 2) {
-                    bodyMesh.visible = true;
-                    wingMesh.visible = true;
-                }
-                bodyMesh.material = matInvulnerable;
-                wingMesh.material = matInvulnerable;
+                if(cameraMode !== 2) { bodyMesh.visible = true; wingMesh.visible = true; }
+                bodyMesh.material = matInvulnerable; wingMesh.material = matInvulnerable;
                 playerGroup.position.x = 0; 
                 const safeZone = 15;
                 const clearArea = (arr) => arr.filter(e => {
                     if (Math.abs(e.position.z - playerGroup.position.z) < safeZone) { scene.remove(e); return false; }
                     return true;
                 });
-                enemies = clearArea(enemies);
-                bridges = clearArea(bridges); 
+                enemies = clearArea(enemies); bridges = clearArea(bridges); enemyBullets.forEach(b => scene.remove(b)); enemyBullets = [];
                 terrainChunks = terrainChunks.filter(t => {
                     if (Math.abs(t.position.z - playerGroup.position.z) < safeZone && Math.abs(t.position.x) < 5) { scene.remove(t); return false; }
                     return true;
                 });
-                setTimeout(() => {
-                    isInvulnerable = false;
-                    bodyMesh.material = matPlayer;
-                    wingMesh.material = matPlayer;
-                }, 2000);
+                setTimeout(() => { isInvulnerable = false; bodyMesh.material = matPlayer; wingMesh.material = matPlayer; }, 2000);
             }, 500);
         }
 
         function triggerGameOver() {
             isGameOver = true;
             finalScoreEl.innerText = score;
+            finalHighScoreEl.innerText = highScore;
             gameOverEl.style.display = 'block';
         }
 
         function resetGame() {
-            [terrainChunks, enemies, fuels, bullets, bridges, particles, trails].forEach(arr => arr.forEach(o => scene.remove(o)));
-            terrainChunks = []; enemies = []; fuels = []; bullets = []; bridges = []; particles = []; trails = [];
-            score = 0; fuel = 100; lives = 3; spawnCounter = 0; currentSkyIndex = 0;
-            
-            // Reset Sky
-            scene.background.setHex(SKY_COLORS[0]);
-            scene.fog.color.setHex(SKY_COLORS[0]);
+            [terrainChunks, enemies, fuels, bullets, enemyBullets, bridges, particles, trails].forEach(arr => arr.forEach(o => scene.remove(o)));
+            terrainChunks = []; enemies = []; fuels = []; bullets = []; enemyBullets = []; bridges = []; particles = []; trails = [];
+            score = 0; fuel = 100; lives = 3; spawnCounter = 0; currentSkyIndex = 0; bridgesDestroyed = 0;
+            scene.background.setHex(SKY_COLORS[0]); scene.fog.color.setHex(SKY_COLORS[0]);
             dirLight.intensity = 0.8; ambientLight.intensity = 0.6;
-
-            isGameOver = false;
-            scoreEl.innerText = "0"; livesEl.innerText = "3";
+            isGameOver = false; scoreEl.innerText = "0"; livesEl.innerText = "3"; bridgeCountEl.innerText = "0";
             gameOverEl.style.display = 'none';
-            playerGroup.position.set(0, 1, 0);
-            nextSpawnZ = -20;
-            bodyMesh.material = matPlayer;
-            wingMesh.material = matPlayer;
+            playerGroup.position.set(0, 1, 0); nextSpawnZ = -20;
+            bodyMesh.material = matPlayer; wingMesh.material = matPlayer;
             for (let i = 0; i < 40; i++) spawnWorldRow();
-            if(cameraMode === 2) {
-                bodyMesh.visible = false;
-                wingMesh.visible = false;
-            } else {
-                bodyMesh.visible = true;
-                wingMesh.visible = true;
-            }
+            if(cameraMode === 2) { bodyMesh.visible = false; wingMesh.visible = false; } 
+            else { bodyMesh.visible = true; wingMesh.visible = true; }
         }
 
         const playerBox = new THREE.Box3();
@@ -511,18 +587,15 @@
         function update() {
             if (isGameOver) return;
 
-            // Movimento
+            // Movimento Player
             let moveX = 0;
             if (keys.ArrowLeft || keys.KeyA) moveX = -1;
             if (keys.ArrowRight || keys.KeyD) moveX = 1;
             playerGroup.position.x += moveX * PLAYER_SPEED;
-
             let currentSpeed = GAME_SPEED;
             if (keys.ArrowUp || keys.KeyW) currentSpeed *= 1.5;
             if (keys.ArrowDown || keys.KeyS) currentSpeed *= 0.5;
-
             playerGroup.position.z -= currentSpeed;
-            // Água segue o jogador
             water.position.z = playerGroup.position.z;
 
             // Câmeras
@@ -531,46 +604,85 @@
                 camera.position.x = playerGroup.position.x * 0.4;
                 camera.position.y = 15;
                 camera.lookAt(playerGroup.position.x * 0.4, 0, playerGroup.position.z - 10);
-                camera.rotation.z = 0;
-                spawnTrail(); // Só gera rastro se não for cockpit
+                camera.rotation.z = 0; spawnTrail();
             } else if (cameraMode === 1) {
                 camera.position.set(playerGroup.position.x, 40, playerGroup.position.z);
                 camera.lookAt(playerGroup.position.x, 0, playerGroup.position.z);
-                camera.rotation.set(-Math.PI / 2, 0, 0);
-                spawnTrail();
+                camera.rotation.set(-Math.PI / 2, 0, 0); spawnTrail();
             } else if (cameraMode === 2) {
                 camera.position.x = playerGroup.position.x;
                 camera.position.y = playerGroup.position.y + 0.5; 
                 camera.position.z = playerGroup.position.z - 0.5; 
                 camera.lookAt(playerGroup.position.x, playerGroup.position.y, playerGroup.position.z - 50);
                 camera.rotation.z = -moveX * 0.2; 
-                // Não spawna trail no cockpit
             }
 
-            // Update Efeitos Visuais (Partículas, Trails, Água, Céu)
             updateVisualEffects();
-
-            // Combustível
-            fuel -= 0.1;
-            if (keys.ArrowUp || keys.KeyW) fuel -= 0.05;
+            fuel -= 0.1; if (keys.ArrowUp || keys.KeyW) fuel -= 0.05;
             fuelEl.style.width = Math.max(0, fuel) + '%';
             if (fuel <= 0) handlePlayerHit();
 
-            // Inimigos
+            // Lógica Inimigos
+            const isNight = (currentSkyIndex === 2);
             enemies.forEach(e => { 
                 if(e.update) e.update(); 
+                
+                // BARCO
                 if(e.userData.type === 'boat') {
                     e.position.x += e.userData.speed * e.userData.direction;
-                    if (e.position.x > e.userData.maxX) {
-                        e.position.x = e.userData.maxX; e.userData.direction = -1;
+                    if (e.position.x > e.userData.maxX) { e.position.x = e.userData.maxX; e.userData.direction = -1; }
+                    if (e.position.x < e.userData.minX) { e.position.x = e.userData.minX; e.userData.direction = 1; }
+                    if(isNight) { e.userData.bulb.material.color.setHex(0xffff00); e.userData.spot.intensity = 10; } 
+                    else { e.userData.bulb.material.color.setHex(0x111111); e.userData.spot.intensity = 0; }
+                }
+
+                // HELI (Luz noturna)
+                if(e.userData.type === 'heli') {
+                    if(isNight) e.userData.spot.intensity = 5;
+                    else e.userData.spot.intensity = 0;
+                }
+                
+                // JET
+                if(e.userData.type === 'jet') {
+                    const distToPlayer = e.position.z - playerGroup.position.z;
+                    if (distToPlayer > -80 && distToPlayer < 20) {
+                        e.position.x += e.userData.velX; 
+                        e.position.z += 0.4; 
                     }
-                    if (e.position.x < e.userData.minX) {
-                        e.position.x = e.userData.minX; e.userData.direction = 1;
+                }
+
+                // TANQUE
+                if(e.userData.type === 'tank') {
+                    if(e.position.z < playerGroup.position.z + 10 && e.position.z > playerGroup.position.z - 60) {
+                        const now = performance.now();
+                        if (now - e.userData.lastShot > 3000) { 
+                            tankShoot(e.position, e.userData.bank);
+                            e.userData.lastShot = now;
+                        }
                     }
                 }
             });
 
-            // Colisões
+            // Update Pontes (Farol e Luz Noturna)
+            bridges.forEach(b => { 
+                if(b.update) b.update(); 
+                if(isNight) b.userData.beacon.intensity = 10;
+                else b.userData.beacon.intensity = 0;
+            });
+
+            // Tiros Inimigos
+            for (let i = enemyBullets.length - 1; i >= 0; i--) {
+                let eb = enemyBullets[i];
+                eb.position.add(eb.userData.velocity);
+                if (eb.position.x < -40 || eb.position.x > 40) { scene.remove(eb); enemyBullets.splice(i, 1); continue; }
+                tempBox.setFromObject(eb);
+                if (!isInvulnerable && tempBox.intersectsBox(playerBox)) {
+                    handlePlayerHit();
+                    scene.remove(eb); enemyBullets.splice(i, 1);
+                }
+            }
+
+            // Colisões e Tiros Player
             playerBox.setFromObject(playerGroup);
             playerBox.expandByScalar(-0.3);
 
@@ -578,29 +690,42 @@
                 let b = bullets[i];
                 b.position.z -= SHOOT_SPEED;
                 if (b.position.z < playerGroup.position.z - 80) { scene.remove(b); bullets.splice(i, 1); continue; }
-                
                 tempBox.setFromObject(b);
                 let hit = false;
                 for (let j = enemies.length - 1; j >= 0; j--) {
                     if (tempBox.intersectsBox(new THREE.Box3().setFromObject(enemies[j]))) {
                         const target = enemies[j];
-                        createExplosion(target.position, target.userData.type === 'boat' ? COLOR_BOAT : COLOR_ENEMY);
+                        let explosionColor = COLOR_ENEMY;
+                        if(target.userData.type === 'boat') explosionColor = COLOR_BOAT;
+                        if(target.userData.type === 'tank') explosionColor = COLOR_TANK;
+                        if(target.userData.type === 'jet') explosionColor = COLOR_JET;
+
+                        createExplosion(target.position, explosionColor);
                         scene.remove(target); enemies.splice(j, 1);
                         scene.remove(b); bullets.splice(i, 1);
-                        score += 100; scoreEl.innerText = score; hit = true; break;
+                        addScore(100); hit = true; break;
                     }
                 }
                 if (hit) continue;
                 for (let k = bridges.length - 1; k >= 0; k--) {
                     if (tempBox.intersectsBox(new THREE.Box3().setFromObject(bridges[k]))) {
+                        // Verifica se ja esta destruida
+                        if(bridges[k].userData.isDestroyed) continue;
+
                         createExplosion(bridges[k].position, COLOR_BRIDGE, 25);
-                        scene.remove(bridges[k]); bridges.splice(k, 1);
-                        scene.remove(b); bullets.splice(i, 1);
-                        score += 500; scoreEl.innerText = score; 
                         
-                        // ** MUDANÇA DE DIA/NOITE **
+                        // LÓGICA DE DESTRUIÇÃO PARCIAL (Mantém farol)
+                        bridges[k].userData.isDestroyed = true; // Marca como destruida
+                        bridges[k].userData.roadParts.forEach(part => bridges[k].remove(part)); // Remove estrada
+                        
+                        scene.remove(b); bullets.splice(i, 1); // Remove bala
+                        addScore(500);
+                        
+                        bridgesDestroyed++;
+                        bridgeCountEl.innerText = bridgesDestroyed;
+                        if (bridgesDestroyed > 0 && bridgesDestroyed % 5 === 0) gainLife();
+
                         currentSkyIndex = (currentSkyIndex + 1) % SKY_COLORS.length;
-                        
                         hit = true; break;
                     }
                 }
@@ -609,8 +734,7 @@
                     if (tempBox.intersectsBox(new THREE.Box3().setFromObject(fuels[k]))) {
                         createExplosion(fuels[k].position, COLOR_FUEL);
                         scene.remove(fuels[k]); fuels.splice(k, 1);
-                        scene.remove(b); bullets.splice(i, 1);
-                        break;
+                        scene.remove(b); bullets.splice(i, 1); break;
                     }
                 }
             }
@@ -624,17 +748,17 @@
                     if (playerBox.intersectsBox(new THREE.Box3().setFromObject(e))) { handlePlayerHit(); break; }
                 }
                 for (let b of bridges) {
+                     // Se destruida, nao mata mais
+                     if (b.userData.isDestroyed) continue;
                      if (playerBox.intersectsBox(new THREE.Box3().setFromObject(b))) { handlePlayerHit(); break; }
                 }
             }
-
             for (let i = fuels.length - 1; i >= 0; i--) {
                 if (playerBox.intersectsBox(new THREE.Box3().setFromObject(fuels[i]))) {
-                    fuel = 100; score += 50; scoreEl.innerText = score;
+                    fuel = 100; addScore(50);
                     scene.remove(fuels[i]); fuels.splice(i, 1);
                 }
             }
-
             if (playerGroup.position.z < nextSpawnZ + SPAWN_DISTANCE) spawnWorldRow();
             
             const removeOld = (arr) => {
@@ -642,7 +766,7 @@
                     scene.remove(arr[0]); arr.shift();
                 }
             };
-            removeOld(terrainChunks); removeOld(enemies); removeOld(fuels); removeOld(bridges);
+            removeOld(terrainChunks); removeOld(enemies); removeOld(fuels); removeOld(bridges); removeOld(enemyBullets);
         }
 
         function animate() {
@@ -650,13 +774,11 @@
             update();
             renderer.render(scene, camera);
         }
-
         window.addEventListener('resize', () => {
             camera.aspect = window.innerWidth / window.innerHeight;
             camera.updateProjectionMatrix();
             renderer.setSize(window.innerWidth, window.innerHeight);
         });
-
         animate();
     </script>
 </body>
